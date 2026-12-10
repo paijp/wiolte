@@ -42,7 +42,8 @@
   </div>
   <div id="image">プログラム未選択</div>
   <div class="row">
-    <button id="program" class="pri" disabled>program</button>
+    <button id="program" class="pri" disabled>DFU 書き込み</button>
+    <button id="sflash" disabled>シリアルで書き込み</button>
     <button id="serial">シリアル接続</button>
     <button id="save">ログ保存</button>
   </div>
@@ -57,7 +58,8 @@
 </div>
 <p class="note">
 Chrome / Edge 専用（WebUSB）。Wio LTE を DFU モード（BOOT を押しながら RST を押して離す）にして <b>program</b> を押し、
-一覧から「STM32 BOOTLOADER」を選びます。書き込み先（0x08000000 / 0x08010000）はファイルから自動判別します。
+一覧から「STM32 BOOTLOADER」を選びます。
+WioOTA 入りのファームが動いていれば、DFU モードにせずに「シリアルで書き込み」でアプリ（0x08010000 用）を書き換えられます。書き込み先（0x08000000 / 0x08010000）はファイルから自動判別します。
 書き込み後はスケッチの USB シリアル（0483:5740）を表示します。初回は「シリアル接続」で選んでください。
 Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig など）。Linux では udev の設定が必要です。
 </p>
@@ -95,8 +97,41 @@ Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig
 	 */
 	var token = (/(?:^#|&)t=([0-9a-f]{16,64})/.exec(location.hash) || [])[1];
 	var pending = "", sending = false;
-	if (token)
+	if (token) {
 		setInterval(flushUpload, 2000);
+		setInterval(pollJob, 3000);
+	}
+	/*
+	 * Jobs from the server (wiolte-serial flash <file>): fetch the image and
+	 * write it over the USB serial.  A job waits while the serial port is
+	 * not connected.
+	 */
+	var jobBusy = false;
+	async function pollJob() {
+		if (jobBusy || busy || !serial)
+			return;
+		jobBusy = true;
+		try {
+			var r = await fetch("../serial.php?a=job&t=" + token, { cache: "no-store" });
+			var j = r.ok ? await r.json() : {};
+			var done = null;
+			try { done = localStorage.getItem("wiolte-job-" + token); } catch (e) { /* private mode */ }
+			if (j.id && String(j.id) !== done) {
+				try { localStorage.setItem("wiolte-job-" + token, String(j.id)); } catch (e) { /* ignore */ }
+				line("job " + j.id + ": serial flash " + j.name);
+				var b = await fetch("../serial.php?a=bin&t=" + token + "&id=" + j.id, { cache: "no-store" });
+				if (!b.ok)
+					throw new Error("download HTTP " + b.status);
+				var bytes = new Uint8Array(await b.arrayBuffer());
+				setImage(bytes, j.name);
+				await serialFlash(bytes, j.name);
+				line("job " + j.id + ": done");
+			}
+		} catch (e) {
+			line("job failed: " + e.message);
+		}
+		jobBusy = false;
+	}
 	async function flushUpload() {
 		if (sending || !pending)
 			return;
@@ -159,6 +194,7 @@ Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig
 			: bytes.length > APP_ADDR - BOOT_ADDR ? "bootloader + application" : "bootloader";
 		imageEl.textContent = name + ", " + bytes.length + " bytes, " + kind + (a < 0 ? "" : " @ " + hex(a));
 		$("program").disabled = a < 0;
+		$("sflash").disabled = a !== APP_ADDR;
 	}
 
 	/* ---------------- DfuSe over WebUSB ---------------- */
@@ -402,9 +438,119 @@ Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig
 	}
 
 	var decoder = new TextDecoder();
+	var rxLine = "", waiter = null;
 	function onData(b) {
 		received.push(b.slice());
-		append(decoder.decode(b, { stream: true }));
+		var t = decoder.decode(b, { stream: true });
+		append(t);
+		/* Replies of the serial firmware protocol: "@ok N", "@err ...", "@done". */
+		for (var i = 0; i < t.length; i++) {
+			var c = t[i];
+			if (c === "\n" || c === "\r") {
+				if (waiter && /^@(ok|err|done)/.test(rxLine))
+					waiter(rxLine);
+				rxLine = "";
+			} else if (rxLine.length < 200) {
+				rxLine += c;
+			}
+		}
+	}
+
+	/* ---------------- firmware over the sketch's USB serial (WioOTA) ---------------- */
+
+	var crcTable = null;
+	function crc32(b) {
+		if (!crcTable) {
+			crcTable = new Uint32Array(256);
+			for (var n = 0; n < 256; n++) {
+				var c = n;
+				for (var k = 0; k < 8; k++)
+					c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+				crcTable[n] = c >>> 0;
+			}
+		}
+		var crc = 0xffffffff;
+		for (var i = 0; i < b.length; i++)
+			crc = crcTable[(crc ^ b[i]) & 0xff] ^ (crc >>> 8);
+		return (crc ^ 0xffffffff) >>> 0;
+	}
+
+	function b64(bytes) {
+		var s = "";
+		for (var i = 0; i < bytes.length; i++)
+			s += String.fromCharCode(bytes[i]);
+		return btoa(s);
+	}
+
+	/*
+	 * Send one line and wait for the board's "@..." reply.  The board only
+	 * reads serial between its network polls, which can take ~30 s when the
+	 * server is unreachable, hence the long timeout.
+	 */
+	function request(text, ms) {
+		return new Promise(function (resolve, reject) {
+			var timer = setTimeout(function () { waiter = null; reject(new Error("no reply to " + text.slice(0, 20))); }, ms);
+			waiter = function (reply) {
+				clearTimeout(timer);
+				waiter = null;
+				resolve(reply);
+			};
+			serial.write(new TextEncoder().encode(text + "\n")).catch(function (e) {
+				clearTimeout(timer);
+				waiter = null;
+				reject(e);
+			});
+		});
+	}
+
+	var SCHUNK = 512;
+	async function serialFlash(bytes, name) {
+		if (busy)
+			throw new Error("busy");
+		if (!serial)
+			throw new Error("シリアル未接続です");
+		if (detectAddress(bytes) !== APP_ADDR)
+			throw new Error("シリアルで書けるのはアプリ（0x08010000 用）だけです");
+		busy = true;
+		try {
+			var crc = ("0000000" + crc32(bytes).toString(16)).slice(-8);
+			line("serial flash " + name + " (" + bytes.length + " bytes, crc " + crc + ")");
+			status("シリアルで書き込み中…");
+			var r = await request("@fw " + bytes.length + " " + crc, 90000);
+			if (r !== "@ok 0")
+				throw new Error(r);
+			bar.max = bytes.length;
+			for (var off = 0; off < bytes.length; ) {
+				var n = Math.min(SCHUNK, bytes.length - off);
+				var want = "@ok " + (off + n), tries = 0;
+				for (;;) {
+					r = await request("@d " + off + " " + b64(bytes.subarray(off, off + n)), 90000);
+					if (r === want)
+						break;
+					if (++tries >= 3)
+						throw new Error(r);
+				}
+				off += n;
+				bar.value = off;
+			}
+			r = await request("@end", 30000);
+			if (r !== "@done")
+				throw new Error(r);
+			line("serial flash done; the board resets into the new firmware");
+			status("書き込み完了。再起動を待っています…");
+			return true;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function serialFlashSelected() {
+		try {
+			await serialFlash(img, imgName);
+		} catch (e) {
+			line("serial flash failed: " + e.message);
+			status("シリアル書き込みに失敗しました");
+		}
 	}
 
 	function lost(why) {
@@ -540,6 +686,7 @@ Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig
 	}
 	$("useRel").onclick = function () { loadPublished("wiolte-full.bin"); };
 	$("program").onclick = program;
+	$("sflash").onclick = serialFlashSelected;
 	$("serial").onclick = function () {
 		if (serial)
 			closeSerial().then(function () { line("シリアル切断"); status("シリアル切断"); });
@@ -562,7 +709,7 @@ Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig
 
 	if (!navigator.usb) {
 		status("このブラウザは WebUSB に対応していません。Chrome か Edge で開いてください。");
-		["useRel", "pick", "program", "serial", "send"].forEach(function (id) { $(id).disabled = true; });
+		["useRel", "pick", "program", "sflash", "serial", "send"].forEach(function (id) { $(id).disabled = true; });
 		return;
 	}
 	navigator.usb.addEventListener("disconnect", function (e) {

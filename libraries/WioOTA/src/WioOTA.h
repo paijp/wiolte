@@ -49,6 +49,20 @@ public:
 	void onCommand(CommandHandler handler) { _handler = handler; }
 	/* Also copy log output to another stream (e.g. SerialUSB). */
 	void setEcho(Print *echo) { _echo = echo; }
+	/*
+	 * Take commands and firmware from a serial port too (e.g. SerialUSB),
+	 * read on every poll() call.  A plain line is a command, as from the
+	 * server; "@fw" / "@d" / "@end" lines carry a firmware image (see
+	 * web/app.js), which is checked and installed like an OTA update.
+	 * Also echoes the log there unless setEcho() chose another stream.
+	 */
+	void setSerial(Stream *s) { _serial = s; if (!_echo) _echo = s; }
+	/*
+	 * Reset (and so reconnect LTE) when the server has not answered for
+	 * this long; 0 disables.  Default 10 minutes.  The built-in command
+	 * "offline-reset <s>" changes it.
+	 */
+	void setOfflineReset(unsigned long ms) { _offlineReset = ms; }
 	/* Log how long each HTTP request took ("timing: ..." lines). */
 	void setTiming(bool on) { _timing = on; }
 
@@ -71,6 +85,9 @@ public:
 
 private:
 	bool postLog();
+	void pollSerial();
+	void serialLine(char *line);
+	void serialReply(const char *fmt, ...);
 	void diag(const char *msg);
 	bool fetch(char *resp, int size);
 	void handleLine(char *line);
@@ -91,6 +108,14 @@ private:
 	CommandHandler _handler;
 	Print *_echo;
 	bool _timing;
+	Stream *_serial;
+	char _sline[1024];
+	int _slen;
+	bool _sfw;
+	uint32_t _sfwLen, _sfwCrc, _sfwOff;
+	unsigned long _sfwLast;
+	unsigned long _lastOk;
+	unsigned long _offlineReset;
 
 	char _log[WIOOTA_LOG_SIZE];
 	volatile uint32_t _head, _tail;	/* free-running indices */

@@ -33,7 +33,9 @@ static void system_reset(void)
 
 WioOTA::WioOTA()
 	: _wio(NULL), _base(NULL), _interval(10000), _last(0), _first(true),
-	  _handler(NULL), _echo(NULL), _timing(false), _head(0), _tail(0)
+	  _handler(NULL), _echo(NULL), _timing(false), _serial(NULL), _slen(0), _sfw(false),
+	  _sfwLen(0), _sfwCrc(0), _sfwOff(0), _sfwLast(0), _lastOk(0), _offlineReset(600000UL),
+	  _head(0), _tail(0)
 {
 }
 
@@ -44,6 +46,7 @@ void WioOTA::begin(WioLTE &wio, const char *baseUrl, unsigned long intervalMs)
 	parseUrl(baseUrl);
 	_interval = intervalMs;
 	_first = true;
+	_lastOk = millis();
 	bootReport();
 }
 
@@ -295,6 +298,12 @@ void WioOTA::handleLine(char *line)
 		postLog();
 		system_reset();
 	}
+	if (strncmp(line, "offline-reset ", 14) == 0) {
+		_offlineReset = strtoul(line + 14, NULL, 10) * 1000UL;
+		ota_logf(this, "wioota: offline-reset %lu s%s\n", _offlineReset / 1000,
+			_offlineReset ? "" : " (disabled)");
+		return;
+	}
 	if (strncmp(line, "interval ", 9) == 0) {
 		long sec = atol(line + 9);
 
@@ -314,6 +323,9 @@ bool WioOTA::poll(bool force)
 {
 	char *p, *line;
 
+	pollSerial();
+	if (_sfw)
+		return false;		/* a serial firmware transfer is in progress */
 	if (_wio == NULL)
 		return false;
 	if (!force && !_first && millis() - _last < _interval)
@@ -322,8 +334,16 @@ bool WioOTA::poll(bool force)
 	_last = millis();
 
 	postLog();		/* a failed upload must not block updates */
-	if (!fetch(s_buf, 1024))
+	if (!fetch(s_buf, 1024)) {
+		if (_offlineReset && millis() - _lastOk > _offlineReset) {
+			ota_logf(this, "wioota: no server for %lu s, resetting to reconnect\n",
+				(millis() - _lastOk) / 1000);
+			system_reset();
+		}
+		_last = millis();
 		return false;
+	}
+	_lastOk = millis();
 	diag("wioota: server OK");
 
 	/* Split before dispatching: an update reuses s_buf. */
@@ -339,6 +359,169 @@ bool WioOTA::poll(bool force)
 	}
 	_last = millis();
 	return true;
+}
+
+/* ---------------- serial: commands and firmware ---------------- */
+
+static int b64val(int c)
+{
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+/* Decode base64 (no padding needed); returns the byte count or -1. */
+static int b64decode(const char *in, uint8_t *out, int max)
+{
+	uint32_t acc = 0;
+	int bits = 0, n = 0, v;
+
+	for (; *in && *in != '='; in++) {
+		if ((v = b64val(*in)) < 0)
+			return -1;
+		acc = acc << 6 | v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			if (n >= max)
+				return -1;
+			out[n++] = acc >> bits;
+		}
+	}
+	return n;
+}
+
+void WioOTA::serialReply(const char *fmt, ...)
+{
+	char b[96];
+	va_list ap;
+
+	if (_serial == NULL)
+		return;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof(b), fmt, ap);
+	va_end(ap);
+	_serial->print(b);
+	_serial->print("\n");
+}
+
+void WioOTA::pollSerial()
+{
+	if (_serial == NULL)
+		return;
+	while (_serial->available() > 0) {
+		int c = _serial->read();
+
+		if (c == '\r' || c == '\n') {
+			_sline[_slen] = 0;
+			if (_slen > 0)
+				serialLine(_sline);
+			_slen = 0;
+		} else if (_slen < (int)sizeof(_sline) - 1) {
+			_sline[_slen++] = c;
+		}
+	}
+	/* An abandoned transfer must not keep the network polls off forever. */
+	if (_sfw && millis() - _sfwLast > 120000UL) {
+		_sfw = false;
+		print("wioota: serial firmware transfer timed out\n");
+	}
+}
+
+/*
+ * "@fw <len> <crc hex>"	start: erases the staging area		-> "@ok 0"
+ * "@d <off> <base64>"	data at off (must follow the previous)	-> "@ok <next off>"
+ * "@end"			check the CRC, record, reset		-> "@done"
+ * Errors answer "@err <reason>" and abort the transfer.
+ */
+void WioOTA::serialLine(char *line)
+{
+	static uint8_t chunk[768];
+	struct wioota_meta m;
+	char *p;
+	int n;
+
+	if (line[0] != '@') {
+		handleLine(line);
+		return;
+	}
+	_sfwLast = millis();
+	if (strncmp(line, "@fw ", 4) == 0) {
+		_sfwLen = strtoul(line + 4, &p, 10);
+		_sfwCrc = strtoul(p, NULL, 16);
+		_sfwOff = 0;
+		if (_sfwLen == 0 || _sfwLen > WIOOTA_APP_SIZE) {
+			_sfw = false;
+			serialReply("@err bad size %lu", (unsigned long)_sfwLen);
+			return;
+		}
+		wf_unlock();
+		n = wf_erase_range(WIOOTA_STAGE_ADDR, _sfwLen);
+		wf_lock();
+		if (n) {
+			_sfw = false;
+			serialReply("@err erase failed");
+			return;
+		}
+		_sfw = true;
+		ota_logf(this, "wioota: serial update %lu bytes crc %08lx\n",
+			(unsigned long)_sfwLen, (unsigned long)_sfwCrc);
+		serialReply("@ok 0");
+		return;
+	}
+	if (!_sfw) {
+		serialReply("@err no transfer");
+		return;
+	}
+	if (strncmp(line, "@d ", 3) == 0) {
+		uint32_t off = strtoul(line + 3, &p, 10);
+
+		while (*p == ' ')
+			p++;
+		n = b64decode(p, chunk, sizeof(chunk));
+		if (off != _sfwOff || n <= 0 || off + n > _sfwLen) {
+			serialReply("@err at %lu (expected %lu)", (unsigned long)off, (unsigned long)_sfwOff);
+			return;		/* keep the transfer: the host may resend */
+		}
+		wf_unlock();
+		n = wf_program(WIOOTA_STAGE_ADDR + off, chunk, n) ? -1 : n;
+		wf_lock();
+		if (n < 0) {
+			_sfw = false;
+			serialReply("@err program failed");
+			return;
+		}
+		_sfwOff += n;
+		serialReply("@ok %lu", (unsigned long)_sfwOff);
+		return;
+	}
+	if (strcmp(line, "@end") == 0) {
+		_sfw = false;
+		if (_sfwOff != _sfwLen || wf_crc32(WIOOTA_STAGE_ADDR, _sfwLen) != _sfwCrc) {
+			serialReply("@err crc mismatch");
+			return;
+		}
+		m.magic = WIOOTA_MAGIC;
+		m.len = _sfwLen;
+		m.crc = _sfwCrc;
+		m.done = 0xffffffffUL;
+		m.fail = 0xffffffffUL;
+		wf_unlock();
+		n = wf_erase_sector(WIOOTA_META_SECTOR) || wf_program(WIOOTA_META_ADDR, &m, sizeof(m));
+		wf_lock();
+		if (n) {
+			serialReply("@err record write failed");
+			return;
+		}
+		print("wioota: rebooting into firmware from serial\n");
+		serialReply("@done");
+		delay(200);		/* let the reply leave before USB goes away */
+		system_reset();
+	}
+	serialReply("@err unknown %s", line);
 }
 
 bool WioOTA::update(uint32_t len, uint32_t crc)

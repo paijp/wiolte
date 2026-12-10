@@ -114,6 +114,7 @@ cp out/OtaBasic.ino.bin data/<ID>/firmware.bin   # ファーム更新
 echo "led 0 0 10" >> data/<ID>/cmd.txt           # コマンド送信（次のポーリングで1回だけ届く）
 echo "reset"      >> data/<ID>/cmd.txt           # リセット（WioOTA の組み込みコマンド）
 echo "interval 1" >> data/<ID>/cmd.txt           # ポーリング間隔を 1 秒に（組み込み。再起動で既定に戻る）
+echo "offline-reset 0" >> data/<ID>/cmd.txt      # サーバー不通時の自動リセットを無効に（既定 600 秒。USB シリアルからも送れる）
 tail -f data/<ID>/log.txt                         # ログ
 ```
 
@@ -126,6 +127,20 @@ tail -f data/<ID>/log.txt                         # ログ
 ./wiolte-serial tail       # 最新のログの末尾
 ./wiolte-serial list       # トークンの一覧
 ```
+
+## USB シリアルでの書き換え（DFU モード・LTE 不要）
+
+`Ota.setSerial(&SerialUSB)` を呼んでいるファーム（サンプルはどちらも呼んでいます）が動いていれば、DFU モードにせず、USB シリアル経由でアプリを書き換えられます。SORACOM / Beam / サーバーを使わないので、サーバーの通信障害テスト中でも使えます。
+
+- ページ（GitHub Pages でも k-keiei.jp でも同じ）で、アプリのイメージ（0x08010000 用）を選び、シリアル接続してから **シリアルで書き込み** を押します。
+- アップロードモード（`#t=<トークン>`）で開いていれば、サーバーから指示できます。ページは 3 秒ごとに指示を確認し、シリアル接続中なら書き込みます。
+  ```sh
+  ./wiolte-serial flash OtaDiag.ino.bin     # 最新のトークンのページに書き込ませる
+  ./wiolte-serial tail                      # 結果とその後のログ
+  ```
+- 仕組み: `@fw <len> <crc>` → `@d <off> <base64>`（512 バイトずつ、毎回 `@ok` を待つ）→ `@end`。WioOTA は一時保存領域に書き、CRC を確認してからリセットし、ブートローダーが入れ替えます（OTA と同じ）。
+- 書き換え後の再起動で USB がつながり直すため、Android の Chrome ではシリアル再接続に 1 回タップが必要です。
+- 新しいファームにも WioOTA（`setSerial`）が入っていないと、次からはこの方法で書き換えられません（その場合は DFU）。
 
 ## USB シリアルでの切り分け
 
@@ -143,6 +158,7 @@ tail -f data/<ID>/log.txt                         # ログ
 ## アプリ側の約束
 
 - `Ota.poll()` を `loop()` から頻繁に呼んでください。通信は、設定した間隔（`Ota.begin()` の第3引数、既定とサンプルは 15 秒）ごとにだけ行います。サーバーから `interval <秒>` コマンドで変更できます（開発中は `interval 1`、終わったら `interval 15` など）。間隔は通信量に直結します。
+- サーバーと 10 分間（既定）通信できないと、WioOTA はリセットして LTE に接続し直します（`offline-reset <秒>` で変更、0 で無効）。サーバーの障害テストでは無効にしておくと便利です。
 - サーバーに置くファームにも必ず WioOTA を入れてください。入っていないファームを入れると、以後の遠隔更新ができず、USB DFU での書き直しが必要になります。
 - ログは `Ota.print()` / `Ota.println()` で書きます。4KBのバッファに溜まり、次のポーリングで送られます。
 - コマンドは `Ota.onCommand(handler)` で、1行ずつ受け取ります。

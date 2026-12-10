@@ -4,6 +4,7 @@
 #   wiolte-serial new [hours]   mint a token (default 24 h), print the page URL
 #   wiolte-serial tail [token] [bytes]   end of a token's log (default: newest)
 #   wiolte-serial list          tokens with expiry and log size
+#   wiolte-serial flash <file.bin> [token]   have the page write it over USB serial
 set -e
 cd "$(dirname "$0")"
 URL=${WIOLTE_WEB_URL:-https://k-keiei.jp/wiolte/web/}
@@ -21,6 +22,17 @@ tail)
 	[ -n "$t" ] && [ -f data/serial/$t.log ] || { echo "no log yet" >&2; exit 1; }
 	tail -c "${3:-4000}" data/serial/$t.log
 	;;
+flash)
+	f=$2
+	[ -f "$f" ] || { echo "usage: $0 flash <file.bin> [token]" >&2; exit 1; }
+	t=${3:-$(ls -t $T | head -1)}
+	[ -n "$t" ] && [ -f $T/$t ] || { echo "no token" >&2; exit 1; }
+	mkdir -p data/serial-jobs
+	cp "$f" data/serial-jobs/$t.bin
+	printf '{"id":%s,"name":"%s"}' "$(date +%s)" "$(basename "$f" | tr -cd 'A-Za-z0-9._-')" > data/serial-jobs/$t.json
+	chown -R apache:apache data/serial-jobs 2>/dev/null || true
+	echo "job queued for $t: $(basename "$f") ($(stat -c %s "$f") bytes); the page picks it up within 3 s"
+	;;
 list)
 	for f in $T/*; do
 		[ -f "$f" ] || continue
@@ -30,7 +42,7 @@ list)
 	done
 	;;
 *)
-	sed -n '2,7p' "$0"
+	sed -n '2,8p' "$0"
 	exit 1
 	;;
 esac

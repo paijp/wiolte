@@ -42,7 +42,8 @@
   </div>
   <div id="image">プログラム未選択</div>
   <div class="row">
-    <button id="program" class="pri" disabled>program</button>
+    <button id="program" class="pri" disabled>DFU 書き込み</button>
+    <button id="sflash" disabled>シリアルで書き込み</button>
     <button id="serial">シリアル接続</button>
     <button id="save">ログ保存</button>
   </div>
@@ -57,7 +58,8 @@
 </div>
 <p class="note">
 Chrome / Edge 専用（WebUSB）。Wio LTE を DFU モード（BOOT を押しながら RST を押して離す）にして <b>program</b> を押し、
-一覧から「STM32 BOOTLOADER」を選びます。書き込み先（0x08000000 / 0x08010000）はファイルから自動判別します。
+一覧から「STM32 BOOTLOADER」を選びます。
+WioOTA 入りのファームが動いていれば、DFU モードにせずに「シリアルで書き込み」でアプリ（0x08010000 用）を書き換えられます。書き込み先（0x08000000 / 0x08010000）はファイルから自動判別します。
 書き込み後はスケッチの USB シリアル（0483:5740）を表示します。初回は「シリアル接続」で選んでください。
 Windows では DFU デバイスに WinUSB ドライバーが必要です（Zadig など）。Linux では udev の設定が必要です。
 </p>

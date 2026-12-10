@@ -104,7 +104,7 @@ void setup()
 	Wio.Init();
 	Wio.PowerSupplyLTE(true);
 	delay(500);
-	Ota.setEcho(&SerialUSB);
+	Ota.setSerial(&SerialUSB);	/* commands and firmware over USB too */
 	Ota.setTiming(true);
 	Ota.onCommand(onCommand);
 
@@ -143,21 +143,6 @@ void loop()
 		probeNow = false;
 		lastProbe = millis();
 		probe();
-	}
-	/* Commands also arrive line by line from USB serial. */
-	static char line[80];
-	static int len;
-	while (SerialUSB.available()) {
-		int c = SerialUSB.read();
-
-		if (c == '\r' || c == '\n') {
-			line[len] = 0;
-			if (len > 0)
-				onCommand(line);
-			len = 0;
-		} else if (len < (int)sizeof(line) - 1) {
-			line[len++] = c;
-		}
 	}
 	Ota.poll();
 }

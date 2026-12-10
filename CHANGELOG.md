@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- WioOTA `setSerial()`: commands and firmware over the USB serial, so the
+  app can be rewritten without DFU mode or the network. The web page has a
+  "serial flash" button, and in upload mode takes `wiolte-serial flash`
+  jobs from the server.
+- WioOTA resets to reconnect LTE after 10 minutes without the server
+  (`offline-reset <s>`, 0 disables).
+
 ## v0.1.0
 
 - Bootloader (644 bytes): installs a CRC-checked image from the staging area.
