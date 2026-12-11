@@ -68,10 +68,13 @@ qhttp post <url> <body>
 tcp <host> <port> <text>       raw TCP, \r \n \t escapes
 at <AT command>                every reply line, e.g. at AT+CSQ, at AT+CEREG?
 rssi
-lte reattach | lte off | lte on
+lte status | lte reattach | lte off | lte on
 repeat <n> <ms> <command>      n runs; prints min/median/max ms and failures
 ping, led <r> <g> <b>
 ```
+
+OtaAgent answers serial commands from boot, before LTE is up (it retries
+LTE every 10 s in the background), so `at ...` works even with no SIM.
 
 Typical session (server reachable or not, as long as the page is connected):
 

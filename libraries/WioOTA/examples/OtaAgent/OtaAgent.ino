@@ -11,7 +11,7 @@
  *   tcp <host> <port> <text>       raw TCP; \r \n \t \\ escapes in text
  *   at <command>                   any AT command, all reply lines
  *   rssi
- *   lte reattach | lte off | lte on
+ *   lte status | lte reattach | lte off | lte on
  *   repeat <n> <ms> <command>      run n times, ms apart; min/median/max
  *   ping
  * Built into WioOTA: poll off | poll on, interval <s>, offline-reset <s>,
@@ -39,6 +39,8 @@ WioLTE Wio;
 WioOTA Ota;
 
 static char body[4097];
+static int lteState;
+static unsigned long lteTry;
 static long lastMs;		/* duration of the last timed command, -1 if it failed */
 
 static void out(const char *fmt, ...)
@@ -251,6 +253,10 @@ static bool run(char *line)
 		a = strtok(NULL, " ");
 		unsigned long t0 = millis();
 		bool ok = false;
+		if (a && strcmp(a, "status") == 0) {
+			out("lte: state %s\n", lteState == 2 ? "up" : lteState == 1 ? "module on, not attached" : "module off / not answering");
+			return true;
+		}
 		if (a && strcmp(a, "reattach") == 0) {
 			Wio.Deactivate();
 			ok = Wio.Activate(APN);
@@ -259,10 +265,12 @@ static bool run(char *line)
 		} else if (a && strcmp(a, "on") == 0) {
 			ok = Wio.TurnOnOrReset() && Wio.Activate(APN);
 		} else {
-			out("agent: error usage: lte reattach|off|on\n");
+			out("agent: error usage: lte status|reattach|off|on\n");
 			return true;
 		}
 		lastMs = ok ? (long)(millis() - t0) : -1;
+		lteState = strcmp(a, "off") == 0 ? 0 : ok ? 2 : 0;
+		lteTry = millis();
 		out("lte %s: %s, %lu ms\n", a, ok ? "ok" : "failed", millis() - t0);
 	} else if (strcmp(verb, "repeat") == 0) {
 		a = strtok(NULL, " ");
@@ -300,6 +308,43 @@ static void onCommand(const char *line)
 		out("agent: error unknown command %s\n", line);
 }
 
+/*
+ * LTE comes up in the background: serial commands (and serial flashing)
+ * work from the first second, even with no SIM or no module answer.
+ *   0: power the module on   1: attach   2: up
+ */
+static bool otaStarted;
+
+static void lteStep()
+{
+	if (lteState == 2 || (lteTry && millis() - lteTry < 10000))
+		return;
+	lteTry = millis();
+	if (lteState == 0) {
+		SerialUSB.println("lte: power on");
+		if (!Wio.TurnOnOrReset()) {
+			SerialUSB.println("lte: module not responding, retry in 10 s (\"at AT\" to probe)");
+			return;
+		}
+		lteState = 1;
+		lteTry = 0;
+	}
+	SerialUSB.println("lte: attach soracom.io");
+	if (!Wio.Activate(APN, 20000)) {
+		SerialUSB.println("lte: attach failed (SIM / coverage?), retry in 10 s");
+		return;
+	}
+	lteState = 2;
+	SerialUSB.println("lte: connected, server " OTA_URL);
+	Wio.LedSetRGB(0, 10, 0);
+	if (!otaStarted) {
+		otaStarted = true;
+		Ota.begin(Wio, OTA_URL, 15000);
+		Ota.print("OtaAgent boot, crc=");
+		Ota.println(Ota.currentCrc(), HEX);
+	}
+}
+
 void setup()
 {
 	delay(200);
@@ -309,27 +354,12 @@ void setup()
 	delay(500);
 	Ota.setSerial(&SerialUSB);
 	Ota.onCommand(onCommand);
-
 	Wio.LedSetRGB(10, 10, 0);
-	SerialUSB.println("lte: power on");
-	while (!Wio.TurnOnOrReset()) {
-		SerialUSB.println("lte: module not responding, retry");
-		delay(1000);
-	}
-	SerialUSB.println("lte: attach soracom.io");
-	while (!Wio.Activate(APN)) {
-		SerialUSB.println("lte: attach failed (SIM / coverage?), retry");
-		delay(1000);
-	}
-	SerialUSB.println("lte: connected, server " OTA_URL);
-	Wio.LedSetRGB(0, 10, 0);
-
-	Ota.begin(Wio, OTA_URL, 15000);
-	Ota.print("OtaAgent boot, crc=");
-	Ota.println(Ota.currentCrc(), HEX);
+	SerialUSB.println("OtaAgent: serial commands ready; LTE starting");
 }
 
 void loop()
 {
-	Ota.poll();
+	Ota.poll();		/* serial always; server polls once LTE is up */
+	lteStep();
 }
