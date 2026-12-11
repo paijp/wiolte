@@ -34,7 +34,7 @@ static void system_reset(void)
 WioOTA::WioOTA()
 	: _wio(NULL), _base(NULL), _interval(10000), _last(0), _first(true),
 	  _handler(NULL), _echo(NULL), _timing(false), _serial(NULL), _slen(0), _sfw(false),
-	  _sfwLen(0), _sfwCrc(0), _sfwOff(0), _sfwLast(0), _lastOk(0), _offlineReset(600000UL),
+	  _sfwLen(0), _sfwCrc(0), _sfwOff(0), _sfwLast(0), _lastOk(0), _offlineReset(600000UL), _polling(true),
 	  _head(0), _tail(0)
 {
 }
@@ -50,8 +50,8 @@ void WioOTA::begin(WioLTE &wio, const char *baseUrl, unsigned long intervalMs)
 	bootReport();
 }
 
-/* Split "http://host[:port][/path]" into _host, _port, _path. */
-void WioOTA::parseUrl(const char *u)
+/* Split "http://host[:port][/path]" into host, port, path. */
+static void split_url(const char *u, char *host, int hostSize, int *port, char *path, int pathSize)
 {
 	const char *p = u, *h;
 	int n;
@@ -61,16 +61,39 @@ void WioOTA::parseUrl(const char *u)
 	h = p;
 	while (*p && *p != ':' && *p != '/')
 		p++;
-	n = p - h < (int)sizeof(_host) - 1 ? p - h : (int)sizeof(_host) - 1;
-	memcpy(_host, h, n);
-	_host[n] = 0;
-	_port = 80;
+	n = p - h < hostSize - 1 ? p - h : hostSize - 1;
+	memcpy(host, h, n);
+	host[n] = 0;
+	*port = 80;
 	if (*p == ':') {
-		_port = atoi(p + 1);
+		*port = atoi(p + 1);
 		while (*p && *p != '/')
 			p++;
 	}
-	snprintf(_path, sizeof(_path), "%s", *p ? p : "/");
+	snprintf(path, pathSize, "%s", *p ? p : "/");
+}
+
+void WioOTA::parseUrl(const char *u)
+{
+	split_url(u, _host, sizeof(_host), &_port, _path, sizeof(_path));
+}
+
+int WioOTA::request(const char *method, const char *url, const char *body, int bodyLen,
+	char *out, int outSize, int *status)
+{
+	char host[64], path[256];
+	int port;
+
+	if (_wio == NULL)
+		return -1;
+	split_url(url, host, sizeof(host), &port, path, sizeof(path));
+	return httpTo(host, port, path, NULL, method, body, bodyLen, out, outSize, status);
+}
+
+int WioOTA::http(const char *method, const char *query, const char *body, int bodyLen,
+	char *out, int outSize, int *status)
+{
+	return httpTo(_host, _port, _path, query, method, body, bodyLen, out, outSize, status);
 }
 
 static int ci_prefix(const char *s, const char *pre)
@@ -87,23 +110,23 @@ static int ci_prefix(const char *s, const char *pre)
  * before connecting on every other request; raw sockets do not.
  * Returns the body length copied to out (NUL-terminated), or -1.
  */
-int WioOTA::http(const char *method, const char *query, const char *body, int bodyLen,
-	char *out, int outSize, int *status)
+int WioOTA::httpTo(const char *host, int port, const char *path, const char *query,
+	const char *method, const char *body, int bodyLen, char *out, int outSize, int *status)
 {
-	char hdr[256];
+	char hdr[384];
 	int id, n, got = 0, hl, clen = -1, off;
 	unsigned long t0;
 	char *p, *end;
 
 	*status = -1;
-	id = _wio->SocketOpen(_host, _port, WioLTE::SOCKET_TCP);
+	id = _wio->SocketOpen(host, port, WioLTE::SOCKET_TCP);
 	if (id < 0)
 		return -1;
 	n = snprintf(hdr, sizeof(hdr),
 		"%s %s%s%s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n"
 		"Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n",
-		method, _path, query ? (strchr(_path, '?') ? "&" : "?") : "", query ? query : "",
-		_host, _port, bodyLen);
+		method, path, query ? (strchr(path, '?') ? "&" : "?") : "", query ? query : "",
+		host, port, bodyLen);
 	if (n >= (int)sizeof(hdr) || !_wio->SocketSend(id, (const byte *)hdr, n))
 		goto fail;
 	for (off = 0; off < bodyLen; off += n) {
@@ -298,6 +321,13 @@ void WioOTA::handleLine(char *line)
 		postLog();
 		system_reset();
 	}
+	if (strcmp(line, "poll off") == 0 || strcmp(line, "poll on") == 0) {
+		_polling = line[6] == 'n';
+		if (_polling)
+			_lastOk = millis();	/* no offline reset for the paused time */
+		ota_logf(this, "wioota: server polling %s\n", _polling ? "on" : "off");
+		return;
+	}
 	if (strncmp(line, "offline-reset ", 14) == 0) {
 		_offlineReset = strtoul(line + 14, NULL, 10) * 1000UL;
 		ota_logf(this, "wioota: offline-reset %lu s%s\n", _offlineReset / 1000,
@@ -326,7 +356,7 @@ bool WioOTA::poll(bool force)
 	pollSerial();
 	if (_sfw)
 		return false;		/* a serial firmware transfer is in progress */
-	if (_wio == NULL)
+	if (_wio == NULL || !_polling)
 		return false;
 	if (!force && !_first && millis() - _last < _interval)
 		return false;

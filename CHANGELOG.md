@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- OtaAgent example: HTTP (socket and AT+QHTTP), raw TCP, AT passthrough,
+  LTE reattach and repeat timing on command, without resets.
+- WioOTA: public `request()` for any http:// URL; `poll off` / `poll on`.
+- Relay: `wiolte-serial send` / `run` type lines to the board through the
+  page and print its reply.
+- CLAUDE.md: operating manual for Claude sessions.
+
 - WioOTA `setSerial()`: commands and firmware over the USB serial, so the
   app can be rewritten without DFU mode or the network. The web page has a
   "serial flash" button, and in upload mode takes `wiolte-serial flash`

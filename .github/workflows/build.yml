@@ -76,12 +76,23 @@ jobs:
             libraries/WioOTA/examples/OtaDiag
           od -A n -t x4 -j 4 -N 4 out-diag/OtaDiag.ino.bin | grep -Eq ' 080[1-7]'
           cp out-diag/OtaDiag.ino.bin out/
+      - name: Build OtaAgent
+        run: |
+          arduino-cli compile --fqbn SeeedJP:Seeed_STM32F4:wioGpsM4 \
+            --libraries libraries \
+            --build-property build.ldscript=ld/flash.ld \
+            --build-property build.vect=VECT_TAB_FLASH \
+            --output-dir out-agent \
+            libraries/WioOTA/examples/OtaAgent
+          od -A n -t x4 -j 4 -N 4 out-agent/OtaAgent.ino.bin | grep -Eq ' 080[1-7]'
+          cp out-agent/OtaAgent.ino.bin out/
       - uses: actions/upload-artifact@v4
         with:
           name: sketch
           path: |
             out/OtaBasic.ino.bin
             out/OtaDiag.ino.bin
+            out/OtaAgent.ino.bin
 
   # On main, commit the built binaries into rel/.
   release:
@@ -99,7 +110,7 @@ jobs:
         run: |
           mkdir -p rel
           cp artifacts/bootloader/bootloader.bin rel/
-          cp artifacts/sketch/OtaBasic.ino.bin artifacts/sketch/OtaDiag.ino.bin rel/
+          cp artifacts/sketch/OtaBasic.ino.bin artifacts/sketch/OtaDiag.ino.bin artifacts/sketch/OtaAgent.ino.bin rel/
           # One image for a blank board: bootloader at 0x08000000, 0xff up to
           # 0x08010000, then the starter application.
           python3 - <<'PY'
@@ -138,7 +149,7 @@ jobs:
             echo "library.properties version does not match tag $GITHUB_REF_NAME"; exit 1; }
           mkdir dist
           cp artifacts/bootloader/bootloader.bin artifacts/sketch/OtaBasic.ino.bin \
-             artifacts/sketch/OtaDiag.ino.bin dist/
+             artifacts/sketch/OtaDiag.ino.bin artifacts/sketch/OtaAgent.ino.bin dist/
           python3 - <<'PY'
           boot = open('dist/bootloader.bin', 'rb').read()
           app = open('dist/OtaBasic.ino.bin', 'rb').read()

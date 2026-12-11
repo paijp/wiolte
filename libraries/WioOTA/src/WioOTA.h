@@ -63,6 +63,18 @@ public:
 	 * "offline-reset <s>" changes it.
 	 */
 	void setOfflineReset(unsigned long ms) { _offlineReset = ms; }
+	/*
+	 * Pause / resume the periodic server polls (also the built-in commands
+	 * "poll off" / "poll on").  Serial input is still handled while paused.
+	 */
+	void setPolling(bool on) { _polling = on; }
+	/*
+	 * One HTTP request to any http:// URL over a plain TCP socket (the same
+	 * path the server polls use).  Returns the body length copied to out
+	 * (NUL-terminated) or -1; *status gets the HTTP status or -1.
+	 */
+	int request(const char *method, const char *url, const char *body, int bodyLen,
+		char *out, int outSize, int *status);
 	/* Log how long each HTTP request took ("timing: ..." lines). */
 	void setTiming(bool on) { _timing = on; }
 
@@ -96,6 +108,8 @@ private:
 	void parseUrl(const char *u);
 	int http(const char *method, const char *query, const char *body, int bodyLen,
 		char *out, int outSize, int *status);
+	int httpTo(const char *host, int port, const char *path, const char *query,
+		const char *method, const char *body, int bodyLen, char *out, int outSize, int *status);
 
 	WioLTE *_wio;
 	const char *_base;
@@ -116,6 +130,7 @@ private:
 	unsigned long _sfwLast;
 	unsigned long _lastOk;
 	unsigned long _offlineReset;
+	bool _polling;
 
 	char _log[WIOOTA_LOG_SIZE];
 	volatile uint32_t _head, _tail;	/* free-running indices */

@@ -50,7 +50,16 @@
 			var j = r.ok ? await r.json() : {};
 			var done = null;
 			try { done = localStorage.getItem("wiolte-job-" + token); } catch (e) { /* private mode */ }
-			if (j.id && String(j.id) !== done) {
+			if (j.id && String(j.id) !== done && j.send !== undefined) {
+				try { localStorage.setItem("wiolte-job-" + token, String(j.id)); } catch (e) { /* ignore */ }
+				/* Lines typed to the board on the server's behalf. */
+				var lines = String(j.send).split("\n");
+				for (var i = 0; i < lines.length; i++) {
+					line("job " + j.id + ": send " + lines[i]);
+					await serial.write(new TextEncoder().encode(lines[i] + "\n"));
+					await sleep(200);
+				}
+			} else if (j.id && String(j.id) !== done) {
 				try { localStorage.setItem("wiolte-job-" + token, String(j.id)); } catch (e) { /* ignore */ }
 				line("job " + j.id + ": serial flash " + j.name);
 				var b = await fetch("../serial.php?a=bin&t=" + token + "&id=" + j.id, { cache: "no-store" });

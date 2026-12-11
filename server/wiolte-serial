@@ -5,6 +5,9 @@
 #   wiolte-serial tail [token] [bytes]   end of a token's log (default: newest)
 #   wiolte-serial list          tokens with expiry and log size
 #   wiolte-serial flash <file.bin> [token]   have the page write it over USB serial
+#   wiolte-serial send <line> [token]        have the page type a line to the board
+#   wiolte-serial run <command> [sec] [token]  send, then print the board's output
+#                               until "agent: done|error" (OtaAgent) or sec (default 60)
 set -e
 cd "$(dirname "$0")"
 URL=${WIOLTE_WEB_URL:-https://k-keiei.jp/wiolte/web/}
@@ -33,6 +36,29 @@ flash)
 	chown -R apache:apache data/serial-jobs 2>/dev/null || true
 	echo "job queued for $t: $(basename "$f") ($(stat -c %s "$f") bytes); the page picks it up within 3 s"
 	;;
+send|run)
+	line=$2
+	[ -n "$line" ] || { echo "usage: $0 $1 <line> ..." >&2; exit 1; }
+	if [ "$1" = run ]; then sec=${3:-60}; t=${4:-$(ls -t $T | head -1)}; else t=${3:-$(ls -t $T | head -1)}; fi
+	[ -n "$t" ] && [ -f $T/$t ] || { echo "no token" >&2; exit 1; }
+	mkdir -p data/serial-jobs
+	log=data/serial/$t.log
+	start=$(stat -c %s $log 2>/dev/null || echo 0)
+	php -r 'echo json_encode(array("id" => (int)(microtime(true) * 1000), "send" => $argv[1]));' "$line" \
+		> data/serial-jobs/$t.json
+	chown -R apache:apache data/serial-jobs 2>/dev/null || true
+	[ "$1" = send ] && { echo "queued for $t: $line"; exit 0; }
+	i=0
+	while [ $i -lt "$sec" ]; do
+		sleep 1
+		i=$((i + 1))
+		if tail -c +$((start + 1)) $log 2>/dev/null | grep -Eq "^agent: (done|error)"; then
+			break
+		fi
+	done
+	tail -c +$((start + 1)) $log 2>/dev/null | grep -v '^\[[0-9]*\] '
+	[ $i -lt "$sec" ] || echo "(timeout after $sec s)" >&2
+	;;
 list)
 	for f in $T/*; do
 		[ -f "$f" ] || continue
@@ -42,7 +68,7 @@ list)
 	done
 	;;
 *)
-	sed -n '2,8p' "$0"
+	sed -n '2,11p' "$0"
 	exit 1
 	;;
 esac

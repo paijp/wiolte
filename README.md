@@ -142,6 +142,29 @@ tail -f data/<ID>/log.txt                         # ログ
 - 書き換え後の再起動で USB がつながり直すため、Android の Chrome ではシリアル再接続に 1 回タップが必要です。
 - 新しいファームにも WioOTA（`setSerial`）が入っていないと、次からはこの方法で書き換えられません（その場合は DFU）。
 
+## OtaAgent: リセットせずに通信試験をする
+
+`rel/OtaAgent.ino.bin` を入れておくと、USB シリアル（またはサーバーの `cmd.txt`）からコマンドで LTE の通信試験ができます。書き換えもリセットもしないので、ブラウザのシリアル接続が切れず、Claude が `wiolte-serial run` で続けて試験できます。
+
+| コマンド | 内容 |
+|---|---|
+| `http get <URL>` / `http post <URL> <本文>` | TCP ソケットで HTTP（WioOTA と同じ方式）。ステータス、長さ、所要時間、応答の先頭 |
+| `qhttp get/post ...` | 比較用に EC21 内蔵の HTTP 機能（AT+QHTTP*） |
+| `tcp <ホスト> <ポート> <文字列>` | 生の TCP（`\r \n \t` が使えます） |
+| `at <ATコマンド>` | AT コマンドの応答をすべて表示 |
+| `rssi` / `lte reattach` / `lte off` / `lte on` | 電波、LTE の接続し直し・電源 |
+| `repeat <回数> <間隔ms> <コマンド>` | 繰り返し、最小・中央値・最大と失敗数 |
+| `poll off` / `poll on` | 定期的なサーバー問い合わせの停止・再開（WioOTA 組み込み） |
+
+各コマンドの最後に `agent: done <コマンド>` を出します。
+
+```sh
+./wiolte-serial run "poll off"
+./wiolte-serial run "repeat 20 1000 http get http://beam.soracom.io:18080/?a=poll&crc=0" 120
+```
+
+Claude 向けの操作手順は `CLAUDE.md` にまとめています。
+
 ## USB シリアルでの切り分け
 
 サンプルと WioOTA は、次のような内容を USB シリアルに出します（Web ページで表示できます）。サーバーに届かない問題の切り分けに使えます。
