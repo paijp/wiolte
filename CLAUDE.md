@@ -99,6 +99,13 @@ cannot reach the Arduino package servers; build through CI.
 
 ## Known behaviour
 
+- Measured with OtaAgent on SORACOM (rssi -83): `http get` through Beam,
+  10 runs, min 253 / median 321 / max 721 ms. The EC21's own client
+  (`qhttp get`) was ~0.3 s too once the server sent `Connection: close`
+  and nginx had `keepalive_timeout 0` for the endpoint.
+- With no SIM, WioLTE's `TurnOnOrReset()` fails although the module
+  answers `AT`; `at AT+CPIN?` then says `+CME ERROR: 10`.
+
 - The EC21's HTTP client (`AT+QHTTPGET/POST`) waits ~30 s before connecting
   on about every other request. WioOTA uses plain sockets (~0.24 s median).
 - `Ota.poll()` blocks during a request (up to ~30 s when the server is

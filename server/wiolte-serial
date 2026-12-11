@@ -7,7 +7,8 @@
 #   wiolte-serial flash <file.bin> [token]   have the page write it over USB serial
 #   wiolte-serial send <line> [token]        have the page type a line to the board
 #   wiolte-serial run <command> [sec] [token]  send, then print the board's output
-#                               until "agent: done|error" (OtaAgent) or sec (default 60)
+#                               until "agent: done|error" (OtaAgent) or a built-in reply
+#                               ("wioota: ..."), or sec (default 60)
 set -e
 cd "$(dirname "$0")"
 URL=${WIOLTE_WEB_URL:-https://k-keiei.jp/wiolte/web/}
@@ -52,7 +53,7 @@ send|run)
 	while [ $i -lt "$sec" ]; do
 		sleep 1
 		i=$((i + 1))
-		if tail -c +$((start + 1)) $log 2>/dev/null | grep -Eq "^agent: (done|error)"; then
+		if tail -c +$((start + 1)) $log 2>/dev/null | grep -Eq "^agent: (done|error)|^wioota: (server polling|interval|offline-reset)"; then
 			break
 		fi
 	done
